@@ -4,6 +4,7 @@ import '@fontsource-variable/fraunces/wght.css';
 import '@fontsource-variable/fraunces/wght-italic.css';
 import '@fontsource-variable/manrope';
 import './styles.css';
+import './styles-views.css';
 import App from './App';
 
 createRoot(document.getElementById('root')!).render(
