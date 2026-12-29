@@ -741,10 +741,9 @@ export default function App() {
   };
 
   const handleDragOverImage = (event: DragEvent<HTMLTextAreaElement>) => {
-    const file = Array.from(event.dataTransfer.items).find((entry) => entry.type.startsWith('image/'));
-    if (!file) return;
-    event.preventDefault();
-    void importScreenshot(file);
+    if (Array.from(event.dataTransfer.items).some((item) => item.type.startsWith('image/'))) {
+      event.preventDefault();
+    }
   };
 
   const coachTitle = ai.isAiActive
