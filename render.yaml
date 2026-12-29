@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: saybetter-api
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: API_HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      # Enter the Render Key Value URL in the Render Dashboard when the Blueprint asks.
+      # Use the Internal Key Value URL when this service is in the same workspace, environment, and region.
+      - key: REDIS_URL
+        sync: false
