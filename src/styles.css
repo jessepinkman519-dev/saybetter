@@ -1621,3 +1621,20 @@ a {
 .ask-translation .skeleton-lines {
   margin-top: 8px;
 }
+
+.intent-settings {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 18px;
+  font-size:13px; font-weight:750; padding: 4px 0;
+}
+.intent-settings label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.intent-settings input { width:17px; height:17px; accent-color:#193e30; }
+.intent-settings small { font-size:12px; font-weight:550; line-height:1.45; }
+select.lang-tag { cursor:pointer; font-size:14px; max-width:165px; }
+select.lang-tag option { color:#17372f; background:#fffaf1; }
+.stage-top, .stage-label { flex-wrap:wrap; }
+.ask-prompt { white-space:pre-wrap; overflow-wrap:anywhere; }
+.status-chip.limited .status-dot { background:#ffab76; }
+@media (max-width: 550px) {
+  select.lang-tag, .intent-settings input { font-size:16px; }
+  .card-head { flex-wrap:wrap; }
+}
