@@ -4,7 +4,8 @@ services:
     runtime: node
     plan: free
     region: oregon
-    buildCommand: npm install --no-audit --no-fund && npm run build
+    # --include=dev keeps the build tools when NODE_ENV=production makes npm skip devDependencies.
+    buildCommand: npm install --include=dev --no-audit --no-fund && npm run build
     startCommand: npm start
     envVars:
       - key: NODE_ENV
