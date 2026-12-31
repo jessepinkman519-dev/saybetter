@@ -16,6 +16,18 @@ const BASETEN_API_KEY = (process.env.BASETEN_API_KEY || '').trim();
 const BASETEN_MODEL = (process.env.BASETEN_MODEL || 'zai-org/GLM-5.3').trim();
 const BASETEN_URL = 'https://inference.baseten.co/v1/chat/completions';
 const MYMEMORY_EMAIL = (process.env.MYMEMORY_EMAIL || '').trim();
+// Optional key-based translation providers. They are tried before the free providers.
+const DEEPL_API_KEY = (process.env.DEEPL_API_KEY || '').trim();
+// DeepL free keys end with ":fx" and use a different host. DEEPL_API_URL can override the host.
+const DEEPL_API_URL = (
+  (process.env.DEEPL_API_URL || '').trim() ||
+  (DEEPL_API_KEY.endsWith(':fx') ? 'https://api-free.deepl.com' : 'https://api.deepl.com')
+).replace(/\/+$/, '');
+const GOOGLE_TRANSLATE_API_KEY = (process.env.GOOGLE_TRANSLATE_API_KEY || '').trim();
+// GOOGLE_TRANSLATE_API_URL can override the endpoint, for example to use a proxy.
+const GOOGLE_TRANSLATE_API_URL = (
+  (process.env.GOOGLE_TRANSLATE_API_URL || '').trim() || 'https://translation.googleapis.com'
+).replace(/\/+$/, '');
 const BASETEN_VISION_MODEL = (process.env.BASETEN_VISION_MODEL || BASETEN_MODEL).trim();
 const BASETEN_STT_MODEL_ID = (process.env.BASETEN_STT_MODEL_ID || '').trim();
 const BASETEN_STT_URL = (
@@ -54,7 +66,10 @@ if (TRUST_PROXY_HOPS > 0) app.set('trust proxy', TRUST_PROXY_HOPS);
 app.use(express.json({ limit: '64kb' }));
 
 const translationCache = new Map();
+const PROVIDER_COOLDOWN_MS = 15 * 60 * 1000;
 let myMemoryCooldownUntil = 0;
+let deeplCooldownUntil = 0;
+let googleCloudCooldownUntil = 0;
 
 const DB_PATH = (process.env.SAYBETTER_DB_PATH || '').trim() || path.join(ROOT, 'data', 'saybetter.sqlite');
 const REDIS_URL = (process.env.REDIS_URL || '').trim();
@@ -186,12 +201,24 @@ function splitForTranslation(text, maxBytes = 440) {
   return chunks;
 }
 
+// Key-based providers come first in this list, so /api/health shows which ones are on.
+const translatorSummary = [
+  DEEPL_API_KEY ? 'DeepL' : null,
+  GOOGLE_TRANSLATE_API_KEY ? 'Google Cloud Translation' : null,
+  'MyMemory',
+  'Google fallback',
+]
+  .filter(Boolean)
+  .join(' + ');
+const hasKeyedTranslator = Boolean(DEEPL_API_KEY || GOOGLE_TRANSLATE_API_KEY);
+
 function publicTranslationError(error) {
   if (error?.code === 'QUOTA') {
     return {
       status: 429,
-      message:
-        'The free translation limit is used up for today. Try again tomorrow, or set MYMEMORY_EMAIL on the server to raise it.',
+      message: hasKeyedTranslator
+        ? 'The translation limit is used up for now. Try again later.'
+        : 'The free translation limit is used up for today. Try again tomorrow, or set MYMEMORY_EMAIL on the server to raise it.',
     };
   }
   if (error?.code === 'TIMEOUT') {
@@ -239,6 +266,94 @@ async function translateWithMyMemory(chunk, source, target) {
   return translated.trim();
 }
 
+// DeepL uses upper-case ISO codes plus a few regional variants of its own.
+const DEEPL_LANGUAGE = {
+  no: 'NB',
+  'pt-BR': 'PT-BR',
+  'pt-PT': 'PT-PT',
+  'zh-CN': 'ZH-HANS',
+  'zh-TW': 'ZH-HANT',
+};
+function toDeepLTarget(code) {
+  if (DEEPL_LANGUAGE[code]) return DEEPL_LANGUAGE[code];
+  const base = code.split('-')[0].toUpperCase();
+  return base === 'EN' ? 'EN-US' : base;
+}
+function toDeepLSource(code) {
+  if (code === 'no') return 'NB';
+  return code.split('-')[0].toUpperCase();
+}
+
+async function translateWithDeepL(chunk, source, target) {
+  const body = {
+    text: [chunk],
+    target_lang: toDeepLTarget(target),
+    source_lang: toDeepLSource(source),
+  };
+  let response;
+  try {
+    response = await fetch(`${DEEPL_API_URL}/v2/translate`, {
+      method: 'POST',
+      headers: {
+        Authorization: `DeepL-Auth-Key ${DEEPL_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    const wrapped = new Error('DeepL request failed');
+    wrapped.code = error?.name === 'TimeoutError' ? 'TIMEOUT' : 'UPSTREAM';
+    throw wrapped;
+  }
+  if (!response.ok) {
+    const wrapped = new Error(`DeepL returned ${response.status}`);
+    // 456 means the DeepL character quota is used up. 429 is a short rate limit; just fall back.
+    wrapped.code = response.status === 456 ? 'QUOTA' : 'UPSTREAM';
+    throw wrapped;
+  }
+  const data = await response.json().catch(() => null);
+  const text = data?.translations?.[0]?.text;
+  if (typeof text !== 'string' || !text.trim()) {
+    const wrapped = new Error('DeepL returned an invalid response');
+    wrapped.code = 'UPSTREAM';
+    throw wrapped;
+  }
+  return text.trim();
+}
+
+async function translateWithGoogleCloud(chunk, source, target) {
+  const params = new URLSearchParams({ key: GOOGLE_TRANSLATE_API_KEY });
+  let response;
+  try {
+    response = await fetch(`${GOOGLE_TRANSLATE_API_URL}/language/translate/v2?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q: [chunk], source, target, format: 'text' }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    const wrapped = new Error('Google Cloud Translation request failed');
+    wrapped.code = error?.name === 'TimeoutError' ? 'TIMEOUT' : 'UPSTREAM';
+    throw wrapped;
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    const limitHit = response.status === 429 || /dailyLimitExceeded|quotaExceeded|rateLimitExceeded/i.test(detail);
+    const wrapped = new Error(`Google Cloud Translation returned ${response.status}`);
+    wrapped.code = limitHit ? 'QUOTA' : 'UPSTREAM';
+    throw wrapped;
+  }
+  const data = await response.json().catch(() => null);
+  const text = data?.data?.translations?.[0]?.translatedText;
+  if (typeof text !== 'string' || !text.trim()) {
+    const wrapped = new Error('Google Cloud Translation returned an invalid response');
+    wrapped.code = 'UPSTREAM';
+    throw wrapped;
+  }
+  return text.trim();
+}
+
 async function translateWithGoogle(chunk, source, target) {
   const params = new URLSearchParams({ client: 'gtx', sl: source, tl: target, dt: 't', q: chunk });
   let response;
@@ -270,21 +385,50 @@ async function translateWithGoogle(chunk, source, target) {
 }
 
 async function translateChunk(chunk, source, target) {
-  let primaryError = null;
+  const errors = [];
+
+  // Order: DeepL (key), Google Cloud Translation (key), MyMemory (free), Google fallback (no key).
+  // A failing provider falls through to the next one. A used-up quota pauses that provider for a while.
+  if (DEEPL_API_KEY && Date.now() >= deeplCooldownUntil) {
+    try {
+      return { text: await translateWithDeepL(chunk, source, target), provider: 'DeepL' };
+    } catch (error) {
+      errors.push(error);
+      if (error?.code === 'QUOTA') deeplCooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+      console.error(`[translate] DeepL failed: ${error?.message || error}`);
+    }
+  }
+
+  if (GOOGLE_TRANSLATE_API_KEY && Date.now() >= googleCloudCooldownUntil) {
+    try {
+      return { text: await translateWithGoogleCloud(chunk, source, target), provider: 'Google Cloud Translation' };
+    } catch (error) {
+      errors.push(error);
+      if (error?.code === 'QUOTA') googleCloudCooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+      console.error(`[translate] Google Cloud Translation failed: ${error?.message || error}`);
+    }
+  }
+
   if (Date.now() >= myMemoryCooldownUntil) {
     try {
       return { text: await translateWithMyMemory(chunk, source, target), provider: 'MyMemory' };
     } catch (error) {
-      primaryError = error;
-      if (error?.code === 'QUOTA') myMemoryCooldownUntil = Date.now() + 15 * 60 * 1000;
+      errors.push(error);
+      if (error?.code === 'QUOTA') myMemoryCooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+      console.error(`[translate] MyMemory failed: ${error?.message || error}`);
     }
   }
 
   try {
     return { text: await translateWithGoogle(chunk, source, target), provider: 'Google fallback' };
-  } catch (fallbackError) {
-    throw primaryError || fallbackError;
+  } catch (error) {
+    errors.push(error);
+    console.error(`[translate] Google fallback failed: ${error?.message || error}`);
   }
+
+  // Show a limit message when any provider hit its quota, otherwise the first failure.
+  const shown = errors.find((error) => error?.code === 'QUOTA') || errors[0];
+  throw shown || new Error('No translation provider is available.');
 }
 
 app.get('/api/health', async (_req, res) => {
@@ -302,7 +446,7 @@ app.get('/api/health', async (_req, res) => {
     aiCoach: Boolean(BASETEN_API_KEY),
     transcription: transcriptionEnabled,
     imageReading: imageReadingEnabled,
-    translator: 'MyMemory + Google fallback',
+    translator: translatorSummary,
   });
 });
 
