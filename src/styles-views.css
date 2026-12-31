@@ -1503,3 +1503,14 @@
     font-size: 17px;
   }
 }
+
+@media (max-width: 720px) {
+  .stage-card.filled { height: 375px; min-height: 0; }
+  .stage-card.filled .stage-footer { display: none; }
+  .stage-card.filled .type-area, .stage-card.filled .transcript { font-size: 21px; }
+}
+@media (max-width: 720px) {
+  .shell:has(.stage-card.filled) .hero { display:none; }
+  .shell:has(.stage-card.filled) .workspace { margin-top:16px; }
+  .toolbar-actions:has(button:disabled + button:disabled) { display:none; }
+}

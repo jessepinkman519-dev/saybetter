@@ -24,7 +24,7 @@ const FATAL_ERROR_MESSAGES: Record<string, string> = {
   'service-not-allowed': 'Microphone access is blocked. Allow the mic in your browser, or type your message instead.',
   'audio-capture': 'No microphone was found. Check your device, or type your message instead.',
   network: 'Speech recognition needs an internet connection. Check it, or type your message instead.',
-  'language-not-supported': 'English speech recognition is not available in this browser. Type your message instead.',
+  'language-not-supported': 'Speech recognition for this language is not available in this browser. Type your message instead.',
 };
 
 export type SpeechController = {
@@ -39,7 +39,7 @@ export type SpeechController = {
   clearError: () => void;
 };
 
-export function useSpeechRecognition(): SpeechController {
+export function useSpeechRecognition(locale = 'en-US'): SpeechController {
   const [supported] = useState(() => Boolean(getRecognitionConstructor()));
   const [listening, setListening] = useState(false);
   const [finalText, setFinalText] = useState('');
@@ -103,7 +103,7 @@ export function useSpeechRecognition(): SpeechController {
     }
 
     const recognition = new Constructor();
-    recognition.lang = 'en-US';
+    recognition.lang = locale;
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
@@ -177,7 +177,7 @@ export function useSpeechRecognition(): SpeechController {
       setListening(false);
       setError('Could not start the microphone. Wait a moment and try again, or type your message instead.');
     }
-  }, [clearTimers, commitInterim]);
+  }, [clearTimers, commitInterim, locale]);
 
   const start = useCallback(() => {
     clearTimers();

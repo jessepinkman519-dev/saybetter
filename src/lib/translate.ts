@@ -1,3 +1,4 @@
+import { deviceTranslate } from './device';
 const translationCache = new Map<string, string>();
 
 function cacheKey(text: string, target: string, source: string): string {
@@ -17,6 +18,11 @@ export async function translateText(
   const key = cacheKey(text, target, source);
   const cached = translationCache.get(key);
   if (cached) return cached;
+
+  if (source === target) return text;
+  const local = await deviceTranslate(text, source, target, signal).catch(() => null);
+  signal?.throwIfAborted();
+  if (local) return local;
 
   let response: Response;
   try {

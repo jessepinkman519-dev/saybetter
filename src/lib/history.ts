@@ -1,7 +1,9 @@
+import { validSource, type Source } from './intent';
 import { LANGUAGES } from '../data/languages';
 import { TONES, type Tone } from './coach';
 
 export type HistoryItem = {
+  source?: Source;
   text: string;
   target: string;
   tone: Tone;
@@ -10,6 +12,7 @@ export type HistoryItem = {
 };
 
 export type SharedAsk = {
+  source?: Source;
   text: string;
   target: string;
   tone: Tone;
@@ -42,6 +45,7 @@ export function loadHistory(): HistoryItem[] {
         if (typeof value.text !== 'string' || !value.text.trim()) return [];
         return [
           {
+            source: validSource(value.source),
             text: value.text.trim().slice(0, MAX_TEXT),
             target: isTarget(value.target) ? value.target : 'es',
             tone: isTone(value.tone) ? value.tone : 'clear',
@@ -101,6 +105,7 @@ export function encodeShare(state: SharedAsk): string {
   return toBase64Url(
     JSON.stringify({
       v: 1,
+      source: state.source,
       text: state.text.trim().slice(0, MAX_TEXT),
       target: state.target,
       tone: state.tone,
@@ -120,6 +125,7 @@ export function readShareFromUrl(): SharedAsk | null {
       return null;
     }
     return {
+      source: validSource(data.source),
       text: data.text.trim().slice(0, MAX_TEXT),
       target: data.target,
       tone: data.tone,

@@ -1,3 +1,4 @@
+import { devicePrompt } from './lib/device';
 import {
   useCallback,
   useEffect,
@@ -41,7 +42,8 @@ import { RecentModal } from './components/RecentModal';
 import { LANGUAGES, findLanguage } from './data/languages';
 import { useSpeechRecognition } from './hooks/useSpeechRecognition';
 import { useVoiceRecorder } from './hooks/useVoiceRecorder';
-import { TONES, buildBetterAsk, type CoachResult, type Tone } from './lib/coach';
+import { intentCoach, sources, detectSource, type Source } from './lib/intent';
+import { TONES, type CoachResult, type Tone } from './lib/coach';
 import {
   addHistory,
   encodeShare,
@@ -52,10 +54,11 @@ import {
 } from './lib/history';
 import { getCachedTranslation, translateText } from './lib/translate';
 
+const preview = import.meta.env.VITE_LOCAL_PREVIEW === '1';
 const SAMPLES = [
   {
-    label: 'Flight to Tokyo',
-    text: 'um so I need a cheap flight to Tokyo next month and I don’t want a long layover',
+    label: 'Buscar clientes',
+    text: 'Necesito dos clientes en Medford para pintar casas. No puedo pagar anuncios.',
   },
   {
     label: 'Email my landlord',
@@ -118,7 +121,7 @@ type TranslationState = {
   error: string | null;
 };
 
-function useTranslatedText(rawText: string, targetCode: string, delayMs: number) {
+function useTranslatedText(rawText: string, targetCode: string, delayMs: number, source: string) {
   const text = rawText.trim();
   const [retryCount, setRetryCount] = useState(0);
   const [state, setState] = useState<TranslationState>({
@@ -135,24 +138,25 @@ function useTranslatedText(rawText: string, targetCode: string, delayMs: number)
       return;
     }
 
-    const cached = getCachedTranslation(text, targetCode);
+    const cached = getCachedTranslation(text, targetCode, source);
     if (cached) {
       setState({ text, target: targetCode, value: cached, status: 'done', error: null });
       return;
     }
 
-    setState((previous) => ({
+    setState({
       text,
       target: targetCode,
-      value: previous.target === targetCode ? previous.value : '',
+      value: '',
       status: 'loading',
       error: null,
-    }));
+    });
 
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const value = await translateText(text, targetCode, controller.signal);
+        const value = await translateText(text, targetCode, controller.signal, source);
+        if (controller.signal.aborted) return;
         setState((previous) =>
           previous.text === text && previous.target === targetCode
             ? { text, target: targetCode, value, status: 'done', error: null }
@@ -173,7 +177,7 @@ function useTranslatedText(rawText: string, targetCode: string, delayMs: number)
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [text, targetCode, delayMs, retryCount]);
+  }, [text, targetCode, delayMs, retryCount, source]);
 
   const retry = useCallback(() => setRetryCount((count) => count + 1), []);
   return { ...state, retry };
@@ -188,6 +192,7 @@ type AiCoachPayload = {
 };
 
 function useAiCoach(options: {
+  cloud: boolean;
   enabled: boolean;
   text: string;
   goal: string;
@@ -196,13 +201,13 @@ function useAiCoach(options: {
   targetName: string;
   local: CoachResult | null;
 }) {
-  const { enabled, text, goal, details, tone, targetName, local } = options;
-  const [aiResult, setAiResult] = useState<{ key: string; result: CoachResult } | null>(null);
+  const { cloud, enabled, text, goal, details, tone, targetName, local } = options;
+  const [aiResult, setAiResult] = useState<{ key: string; device?: boolean; result: CoachResult } | null>(null);
   const [pending, setPending] = useState(false);
 
   const requestKey = useMemo(
-    () => JSON.stringify([text.trim(), goal.trim(), details.trim(), tone, targetName, local?.betterAsk ?? '']),
-    [text, goal, details, tone, targetName, local?.betterAsk],
+    () => JSON.stringify([cloud, text.trim(), goal.trim(), details.trim(), tone, targetName, local?.betterAsk ?? '']),
+    [cloud, text, goal, details, tone, targetName, local?.betterAsk],
   );
 
   useEffect(() => {
@@ -215,6 +220,16 @@ function useAiCoach(options: {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
+        const device = await devicePrompt(options, controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        if (device) {
+          setAiResult({ key: requestKey, device: true, result: {
+            ...local, enhanced: true, betterAsk: device,
+            whyStronger: ['Rephrased on this device. Check facts and constraints before use.'],
+          }});
+          return;
+        }
+        if (!cloud) return;
         const response = await fetch('/api/coach', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -223,7 +238,7 @@ function useAiCoach(options: {
             goal: goal.trim(),
             details: details.trim(),
             tone,
-            targetLanguage: targetName,
+            sourceLanguage: targetName,
             localDraft: local,
           }),
           signal: controller.signal,
@@ -235,7 +250,7 @@ function useAiCoach(options: {
             result: {
               category: data.category || local.category,
               betterAsk: data.betterAsk,
-              missingDetails: data.missingDetails?.length ? data.missingDetails.slice(0, 4) : local.missingDetails,
+              missingDetails: Array.isArray(data.missingDetails) ? data.missingDetails.slice(0, 4) : local.missingDetails,
               whyStronger: data.whyStronger?.length ? data.whyStronger.slice(0, 3) : local.whyStronger,
               enhanced: true,
             },
@@ -258,11 +273,12 @@ function useAiCoach(options: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, requestKey]);
 
-  const active = aiResult && aiResult.key === requestKey ? aiResult.result : null;
+  const active = enabled && aiResult && aiResult.key === requestKey ? aiResult.result : null;
 
   return {
     coach: active ?? local,
     isAiActive: Boolean(active),
+    onDevice: Boolean(active && aiResult?.device),
     pending: enabled && pending && Boolean(text.trim()),
   };
 }
@@ -318,8 +334,11 @@ function BrandMark() {
 }
 
 export default function App() {
-  const speech = useSpeechRecognition();
   const [sharedBoot] = useState(() => readShareFromUrl());
+  const [sourceChoice, setSource] = useState<Source | 'auto'>(sharedBoot?.source ?? 'auto');
+  const [translateOn, setTranslate] = useState(false);
+  const [privateMode, setPrivate] = useState(preview || Boolean(sharedBoot));
+  const speech = useSpeechRecognition(findLanguage(sourceChoice === 'auto' ? 'en' : sourceChoice).speech);
   const [inputMode, setInputMode] = useState<'voice' | 'type'>(() => (sharedBoot || !speech.supported ? 'type' : 'voice'));
   const [typed, setTyped] = useState(() => sharedBoot?.text ?? '');
   const [targetCode, setTargetCode] = useState(() => {
@@ -357,13 +376,14 @@ export default function App() {
     setInputMode('type');
     setTyped((previous) => (previous.trim() ? `${previous.trim()} ${text}` : text));
   }, []);
-  const recorder = useVoiceRecorder(appendTyped);
+  const recorder = useVoiceRecorder(appendTyped, sourceChoice === 'auto' ? 'en' : sourceChoice);
 
   const synthAvailable = typeof window !== 'undefined' && 'speechSynthesis' in window;
   const targetLanguage = findLanguage(targetCode);
 
   useEffect(() => {
     let alive = true;
+    if (preview) return;
     fetch('/api/health')
       .then((response) => (response.ok ? response.json() : null))
       .then((data: { aiCoach?: boolean; transcription?: boolean; imageReading?: boolean } | null) => {
@@ -418,6 +438,9 @@ export default function App() {
 
   const voiceText = joinSpeech(speech.finalText, speech.interimText);
   const activeText = (inputMode === 'type' ? typed : voiceText).trim();
+  const source = sourceChoice === 'auto' ? (inputMode === 'type' && detectSource(activeText)) || 'en' : sourceChoice;
+  const sourceLanguage = findLanguage(source);
+  const translating = translateOn && source !== targetCode;
   const hasText = activeText.length > 0;
 
   const detailsText = useMemo(
@@ -425,18 +448,20 @@ export default function App() {
     [extraDetails],
   );
   const localCoach = useMemo(
-    () => buildBetterAsk(activeText, { goal, tone, details: detailsText }),
-    [activeText, goal, tone, detailsText],
+    () => intentCoach(activeText, source, goal, detailsText, tone),
+    [activeText, source, goal, tone, detailsText],
   );
 
-  const aiEnabled = Boolean(health?.aiCoach);
+  const [allowCloud, setAllowCloud] = useState(false);
+  const aiEnabled = Boolean(health?.aiCoach) && allowCloud && !privateMode;
   const ai = useAiCoach({
-    enabled: aiEnabled,
+    cloud: aiEnabled,
+    enabled: (aiEnabled || (['en','es','ja'].includes(source) && 'LanguageModel' in globalThis)) && localCoach?.category !== 'Exact format' && localCoach?.category !== 'Check correction',
     text: activeText,
     goal,
     details: detailsText,
     tone,
-    targetName: targetLanguage.name,
+    targetName: sourceLanguage.name,
     local: localCoach,
   });
   const coach = ai.coach;
@@ -444,20 +469,20 @@ export default function App() {
     ? coach.missingDetails.filter((detail) => !extraDetails.some((item) => item.label === detail))
     : [];
 
-  const rawTranslation = useTranslatedText(activeText, targetCode, 550);
+  const rawTranslation = useTranslatedText(translating ? activeText : '', targetCode, 550, source);
   const askText = coach?.betterAsk ?? '';
-  const askTranslation = useTranslatedText(askText, targetCode, 450);
+  const askTranslation = useTranslatedText(translating && !ai.pending ? askText : '', targetCode, 450, source);
 
   const rawFresh = rawTranslation.text === activeText && rawTranslation.target === targetCode;
-  const rawStatus: TranslationStatus = !hasText ? 'idle' : !rawFresh ? 'loading' : rawTranslation.status;
+  const rawStatus: TranslationStatus = !translating || !hasText ? 'idle' : !rawFresh ? 'loading' : rawTranslation.status;
   const rawValue =
-    hasText && rawTranslation.target === targetCode && rawStatus !== 'error' ? rawTranslation.value : '';
+    rawFresh && rawStatus === 'done' ? rawTranslation.value : '';
   const rawLoading = rawStatus === 'loading';
 
   const askFresh = askTranslation.text === askText && askTranslation.target === targetCode;
-  const askStatus: TranslationStatus = !askText ? 'idle' : !askFresh ? 'loading' : askTranslation.status;
+  const askStatus: TranslationStatus = !translating || !askText ? 'idle' : !askFresh ? 'loading' : askTranslation.status;
   const askValue =
-    Boolean(askText) && askTranslation.target === targetCode && askStatus !== 'error' ? askTranslation.value : '';
+    askFresh && askStatus === 'done' ? askTranslation.value : '';
   const askLoading = askStatus === 'loading';
 
   const translatingNow = hasText && (rawLoading || askLoading || ai.pending);
@@ -469,7 +494,7 @@ export default function App() {
         ? 'sharpening'
         : translatingNow
           ? 'working'
-          : 'ready'
+          : rawStatus === 'error' || askStatus === 'error' ? 'limited' : 'ready'
       : 'idle';
   const stageStatusLabel = speech.listening
     ? 'Listening'
@@ -478,7 +503,7 @@ export default function App() {
         ? 'Sharpening'
         : stageStatus === 'working'
           ? 'Translating'
-          : 'Ready'
+          : stageStatus === 'limited' ? 'Translation issue' : 'Prompt ready'
       : inputMode === 'type'
         ? 'Type below'
         : speech.supported
@@ -522,14 +547,14 @@ export default function App() {
   }, [inputMode]);
 
   useEffect(() => {
-    if (!hasText || speech.listening || !coach || ai.pending || activeText.length < 3) return;
+    if (privateMode || !hasText || speech.listening || !coach || ai.pending || activeText.length < 3) return;
     const timer = window.setTimeout(() => {
       setHistoryItems((items) =>
-        addHistory(items, { text: activeText, target: targetCode, tone, goal: goal.trim(), at: Date.now() }),
+        addHistory(items, { source, text: activeText, target: targetCode, tone, goal: goal.trim(), at: Date.now() }),
       );
     }, 2200);
     return () => window.clearTimeout(timer);
-  }, [activeText, targetCode, tone, goal, coach, ai.pending, hasText, speech.listening]);
+  }, [source, privateMode, activeText, targetCode, tone, goal, coach, ai.pending, hasText, speech.listening]);
 
   const closeHow = useCallback(() => setShowHow(false), []);
   const closeRecent = useCallback(() => setShowRecent(false), []);
@@ -613,6 +638,7 @@ export default function App() {
     setGoal('');
     resetDetails();
     setImportError(null);
+    setSource('auto');
     setTyped(text);
     setInputMode('type');
   };
@@ -621,6 +647,7 @@ export default function App() {
     speech.reset();
     resetDetails();
     setImportError(null);
+    setSource(item.source ?? 'auto');
     setTyped(item.text);
     setGoal(item.goal);
     setTone(item.tone);
@@ -654,8 +681,8 @@ export default function App() {
       setImportError('That screenshot is too large. Use one under 6 MB.');
       return;
     }
-    if (!health?.imageReading) {
-      setImportError('Screenshot reading needs the AI key on the server. Paste the text instead.');
+    if (!health?.imageReading || privateMode) {
+      setImportError('Screenshot reading is unavailable. Paste the text instead.');
       return;
     }
     setScreenshotBusy(true);
@@ -712,6 +739,7 @@ export default function App() {
   async function shareAsk() {
     if (!hasText) return;
     const link = `${window.location.origin}${window.location.pathname}#ask=${encodeShare({
+      source,
       text: activeText,
       target: targetCode,
       tone,
@@ -746,12 +774,12 @@ export default function App() {
     }
   };
 
-  const coachTitle = ai.isAiActive
-    ? 'Rewritten with Baseten and checked against your facts.'
+  const coachTitle = ai.onDevice ? 'Processed on this device' : ai.isAiActive
+    ? 'AI draft. Review names, numbers and constraints before use.'
     : ai.pending
-      ? 'Baseten is sharpening this request.'
+      ? 'Checking available coaching options.'
       : aiEnabled
-        ? 'Built-in coach is showing while AI is ready.'
+        ? 'Using the local coach. AI enhancement is not active.'
         : 'Built-in coach: instant, local, and always available.';
 
   const rawPlayLabel = !synthAvailable
@@ -784,7 +812,7 @@ export default function App() {
             <span className="brand-name">
               saybetter<span>.</span>
             </span>
-            <span className="brand-note">Live translator + prompt coach</span>
+            <span className="brand-note">Multilingual prompt coach</span>
           </a>
           <div className="header-actions">
             <button
@@ -812,13 +840,12 @@ export default function App() {
 
         <section className="hero" aria-labelledby="page-title">
           <div className="hero-copy">
-            <p className="eyebrow">Live translation, with better asks</p>
+            <p className="eyebrow">Your multilingual AI prompt coach</p>
             <h1 id="page-title">
               <span className="nowrap">Say it your way.</span> <em>Ask it better.</em>
             </h1>
             <p className="hero-sub">
-              Speak English. Read it in {LANGUAGES.length} languages. Then use a sharper version of your request,
-              rewritten around the outcome you actually want.
+              Speak or type a rough idea. Get a prompt you can copy into AI. Start in English, Spanish, French, Arabic or Japanese.
             </p>
           </div>
           <aside className="hero-note" aria-hidden="true">
@@ -833,11 +860,16 @@ export default function App() {
         </section>
 
         <main className="workspace">
-          <section className="stage-card" aria-label="Speak or type your request">
+          <section className={hasText ? 'stage-card filled' : 'stage-card'} aria-label="Speak or type your request">
             <div className="stage-top">
               <div className="stage-label">
                 <span className="kicker-light">You say</span>
-                <span className="lang-tag">English</span>
+                <select className="lang-tag" aria-label="Input language" value={sourceChoice}
+                  disabled={speech.listening || recorder.recording || recorder.transcribing}
+                  onChange={e => { setSource(e.target.value as Source | 'auto'); resetDetails(); }}>
+                  <option value="auto">{inputMode === 'voice' ? 'English (default)' : 'Auto · ' + sourceLanguage.native}</option>
+                  {sources.map(code => <option key={code} value={code}>{findLanguage(code).native}</option>)}
+                </select>
               </div>
               <span className={`status-chip ${stageStatus}`} role="status" aria-live="polite">
                 <span className="status-dot" aria-hidden="true" />
@@ -859,11 +891,11 @@ export default function App() {
                   onDrop={handleDropImage}
                   onDragOver={handleDragOverImage}
                   placeholder="Type or paste what you need, in your own words…"
-                  aria-label="Your message in English"
+                  dir="auto" lang={source} aria-label="Your message"
                   spellCheck="true"
                 />
               ) : activeText ? (
-                <p className="transcript">
+                <p dir="auto" lang={source} className="transcript">
                   {speech.finalText}
                   {speech.finalText && speech.interimText ? ' ' : ''}
                   {speech.interimText && <span className="interim">{speech.interimText}</span>}
@@ -962,7 +994,7 @@ export default function App() {
                   ) : (
                     <Keyboard size={16} aria-hidden="true" />
                   )}
-                  <span>{screenshotBusy ? 'Reading screenshot…' : 'Type, paste, or drop a screenshot.'}</span>
+                  <span>{screenshotBusy ? 'Reading screenshot…' : health?.imageReading && !privateMode ? 'Type, paste, or drop a screenshot.' : 'Type or paste your request.'}</span>
                 </div>
                 <div className="stage-actions">
                   <button
@@ -979,13 +1011,13 @@ export default function App() {
                     type="button"
                     className="ghost-icon"
                     onClick={() => screenshotInputRef.current?.click()}
-                    disabled={screenshotBusy}
+                    disabled={screenshotBusy || !health?.imageReading || privateMode}
                     aria-label="Upload a screenshot"
-                    title="Upload a screenshot"
+                    title={health?.imageReading && !privateMode ? "Upload a screenshot" : "Screenshot reading unavailable"}
                   >
                     <ImagePlus size={16} aria-hidden="true" />
                   </button>
-                  {health?.transcription && (
+                  {health?.transcription && !privateMode && (
                     <button
                       type="button"
                       className={`ghost-pill${recorder.recording ? ' is-recording' : ''}`}
@@ -1047,11 +1079,22 @@ export default function App() {
           </section>
 
           <section className="output-column" aria-label="Translations and better ask">
+            <div className="intent-settings">
+              {health?.aiCoach && !privateMode && <label><input type="checkbox" checked={allowCloud}
+                onChange={e => setAllowCloud(e.target.checked)} /> Allow cloud coaching via Baseten</label>}
+              {!preview && <label><input type="checkbox" checked={translateOn} disabled={privateMode}
+                onChange={e => { setTranslate(e.target.checked); if (source === targetCode) setTargetCode(source === 'en' ? 'es' : 'en'); }} /> Translate too</label>}
+              <label><input type="checkbox" checked={privateMode} disabled={preview || recorder.recording || recorder.transcribing || screenshotBusy}
+                onChange={e => { setPrivate(e.target.checked); setTranslate(false); setAllowCloud(false); }} /> {preview ? 'Local preview · prompt coach' : 'Local drafts only'}</label>
+              <small>{privateMode ? 'No new history or cloud coaching. Browser dictation may still use a speech service.' :
+                translateOn ? 'Original and prompt may go to translation providers.' : 'Choose your language before speaking. Auto estimates typed language.'}</small>
+            </div>
             <div className="output-toolbar">
-              <div className="toolbar-group">
+              {translateOn && <div className="toolbar-group">
                 <span className="toolbar-label">Translate into</span>
                 <LanguagePicker value={targetCode} onChange={setTargetCode} />
-              </div>
+                {!translating && <small>Choose a different language</small>}
+              </div>}
               <div className="toolbar-group">
                 <span className="toolbar-label">Tone</span>
                 <span className="select-shell">
@@ -1084,7 +1127,7 @@ export default function App() {
                   type="button"
                   className="tool-pill"
                   onClick={() => void shareAsk()}
-                  disabled={!hasText}
+                  disabled={!hasText || privateMode}
                   title="Copy a link that reopens this ask"
                 >
                   {shareCopied ? (
@@ -1097,85 +1140,11 @@ export default function App() {
               </div>
             </div>
 
-            <article className="translation-card" aria-labelledby="live-translation-title">
-              <div className="card-head">
-                <div className="card-title-group">
-                  <span className="card-kicker" id="live-translation-title">
-                    Live translation
-                  </span>
-                  <span className="target-tag" lang={targetLanguage.code}>
-                    {targetLanguage.native}
-                  </span>
-                  {rawLoading && (
-                    <span className="updating-tag">
-                      <LoaderCircle size={11} className="spin" aria-hidden="true" />
-                      Translating
-                    </span>
-                  )}
-                </div>
-                <div className="card-actions">
-                  <IconButton
-                    label={rawPlayLabel}
-                    onClick={() => speak(rawValue, targetCode, rawPlayKey)}
-                    disabled={!canUseRaw || !synthAvailable}
-                    active={speakingKey === rawPlayKey}
-                  >
-                    {speakingKey === rawPlayKey ? (
-                      <VolumeX size={15} aria-hidden="true" />
-                    ) : (
-                      <Volume2 size={15} aria-hidden="true" />
-                    )}
-                  </IconButton>
-                  <IconButton
-                    label={rawCopyLabel}
-                    onClick={() => copy(rawValue, rawCopyKey)}
-                    disabled={!canUseRaw}
-                  >
-                    {copiedKey === rawCopyKey ? (
-                      <Check size={15} strokeWidth={2.6} aria-hidden="true" />
-                    ) : (
-                      <Copy size={14} aria-hidden="true" />
-                    )}
-                  </IconButton>
-                </div>
-              </div>
-
-              <div className="translation-body">
-                {rawStatus === 'idle' && (
-                  <div className="empty-block">
-                    <p className="placeholder-text">
-                      Your words will land here in <strong>{targetLanguage.name}</strong>.
-                    </p>
-                    <p className="placeholder-sub">Speak or type on the left. Translation starts when you pause.</p>
-                  </div>
-                )}
-                {rawStatus === 'error' && (
-                  <div className="error-inline" role="alert">
-                    <span>{rawTranslation.error}</span>
-                    <button type="button" className="retry-btn" onClick={rawTranslation.retry}>
-                      <RotateCcw size={12} aria-hidden="true" />
-                      Retry
-                    </button>
-                  </div>
-                )}
-                {rawStatus !== 'idle' && rawStatus !== 'error' && rawValue && (
-                  <p
-                    className={`translated-text${rawLoading ? ' is-refreshing' : ''}`}
-                    lang={targetLanguage.code}
-                    dir={targetLanguage.rtl ? 'rtl' : 'ltr'}
-                  >
-                    {rawValue}
-                  </p>
-                )}
-                {rawStatus !== 'idle' && rawStatus !== 'error' && !rawValue && <SkeletonLines />}
-              </div>
-            </article>
-
             <article className="ask-card" aria-labelledby="better-ask-title">
               <div className="card-head">
                 <div className="card-title-group">
                   <span className="card-kicker" id="better-ask-title">
-                    The better ask
+                    AI-ready prompt
                   </span>
                   {coach && <span className="category-pill">{coach.category}</span>}
                 </div>
@@ -1186,11 +1155,11 @@ export default function App() {
                     ) : (
                       <Sparkles size={12} aria-hidden="true" />
                     )}
-                    {ai.pending ? 'Sharpening' : ai.isAiActive ? 'AI-enhanced' : 'Smart coach'}
+                    {ai.pending ? 'Sharpening' : ai.onDevice ? 'Device AI' : ai.isAiActive ? 'AI-enhanced' : 'Local rules'}
                   </span>
                   <IconButton
                     label={askPlayLabel}
-                    onClick={() => speak(coach?.betterAsk ?? '', 'en', askPlayKey)}
+                    onClick={() => speak(coach?.betterAsk ?? '', source, askPlayKey)}
                     disabled={!canUseBetterAsk || !synthAvailable}
                     active={speakingKey === askPlayKey}
                   >
@@ -1222,8 +1191,7 @@ export default function App() {
                   <div>
                     <p className="ask-empty-title">A clearer ask will appear here.</p>
                     <p className="placeholder-text">
-                      Say a rough request. We’ll name the goal, add useful structure, flag what’s missing, and
-                      translate the stronger version.
+                      Try a sample or use your own words. Review your prompt, add context and copy it into your AI assistant.
                     </p>
                     <div className="recipe-row" aria-hidden="true">
                       <span>01 Goal</span>
@@ -1234,7 +1202,8 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <p className="ask-prompt">{coach.betterAsk}</p>
+                  {coach.category === 'Check correction' && <p role="status">Please check which instruction you want to keep.</p>}
+                  <p className="ask-prompt" dir="auto" lang={source}>{coach.betterAsk}</p>
 
                   <div className="ask-extras">
                     {(openHints.length > 0 || extraDetails.length > 0) && (
@@ -1329,7 +1298,7 @@ export default function App() {
                     </label>
                   </div>
 
-                  <div className="ask-translation">
+                  {translating && <div className="ask-translation">
                     <div className="ask-translation-head">
                       <div className="ask-translation-label">
                         <span className="ask-translation-title">Better ask · {targetLanguage.name}</span>
@@ -1389,7 +1358,7 @@ export default function App() {
                       </p>
                     )}
                     {askStatus !== 'error' && !askValue && <SkeletonLines compact />}
-                  </div>
+                  </div>}
 
                   <details className="why-box">
                     <summary>
@@ -1403,23 +1372,96 @@ export default function App() {
                     </ul>
                   </details>
 
-                  <FeedbackControl
+                  {!privateMode && <FeedbackControl
                     key={`${askText}|${ai.isAiActive ? 'ai' : 'builtin'}`}
                     source={ai.isAiActive ? 'ai' : 'builtin'}
                     target={targetCode}
                     category={coach.category}
-                  />
+                  />}
                 </>
               )}
             </article>
+            {translating && <article className="translation-card" aria-labelledby="live-translation-title">
+              <div className="card-head">
+                <div className="card-title-group">
+                  <span className="card-kicker" id="live-translation-title">
+                    Live translation
+                  </span>
+                  <span className="target-tag" lang={targetLanguage.code}>
+                    {targetLanguage.native}
+                  </span>
+                  {rawLoading && (
+                    <span className="updating-tag">
+                      <LoaderCircle size={11} className="spin" aria-hidden="true" />
+                      Translating
+                    </span>
+                  )}
+                </div>
+                <div className="card-actions">
+                  <IconButton
+                    label={rawPlayLabel}
+                    onClick={() => speak(rawValue, targetCode, rawPlayKey)}
+                    disabled={!canUseRaw || !synthAvailable}
+                    active={speakingKey === rawPlayKey}
+                  >
+                    {speakingKey === rawPlayKey ? (
+                      <VolumeX size={15} aria-hidden="true" />
+                    ) : (
+                      <Volume2 size={15} aria-hidden="true" />
+                    )}
+                  </IconButton>
+                  <IconButton
+                    label={rawCopyLabel}
+                    onClick={() => copy(rawValue, rawCopyKey)}
+                    disabled={!canUseRaw}
+                  >
+                    {copiedKey === rawCopyKey ? (
+                      <Check size={15} strokeWidth={2.6} aria-hidden="true" />
+                    ) : (
+                      <Copy size={14} aria-hidden="true" />
+                    )}
+                  </IconButton>
+                </div>
+              </div>
+
+              <div className="translation-body">
+                {rawStatus === 'idle' && (
+                  <div className="empty-block">
+                    <p className="placeholder-text">
+                      Your words will land here in <strong>{targetLanguage.name}</strong>.
+                    </p>
+                    <p className="placeholder-sub">Speak or type on the left. Translation starts when you pause.</p>
+                  </div>
+                )}
+                {rawStatus === 'error' && (
+                  <div className="error-inline" role="alert">
+                    <span>{rawTranslation.error}</span>
+                    <button type="button" className="retry-btn" onClick={rawTranslation.retry}>
+                      <RotateCcw size={12} aria-hidden="true" />
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {rawStatus !== 'idle' && rawStatus !== 'error' && rawValue && (
+                  <p
+                    className={`translated-text${rawLoading ? ' is-refreshing' : ''}`}
+                    lang={targetLanguage.code}
+                    dir={targetLanguage.rtl ? 'rtl' : 'ltr'}
+                  >
+                    {rawValue}
+                  </p>
+                )}
+                {rawStatus !== 'idle' && rawStatus !== 'error' && !rawValue && <SkeletonLines />}
+              </div>
+            </article>}
           </section>
         </main>
 
         <footer className="site-footer">
           <span>
-            <strong>Translations</strong> by MyMemory with a backup · <strong>Speech</strong> handled by your browser
+            <strong>Translations</strong> are optional · <strong>Speech</strong> handled by your browser
           </span>
-          <span>No account needed · Recent asks and preferences stay in this browser</span>
+          <span>{preview ? 'Preview · cloud tools disabled' : 'Recent drafts stay in this browser. Shared links contain your input and goal.'}</span>
         </footer>
       </div>
 
@@ -1439,7 +1481,7 @@ export default function App() {
       />
       <FaceToFace
         open={faceToFaceOpen}
-        language={targetLanguage}
+        language={targetLanguage} source={sourceLanguage}
         rawTranslation={canUseRaw ? rawValue : ''}
         betterAskTranslation={canUseAskTranslation ? askValue : ''}
         onClose={closeFaceToFace}

@@ -5,6 +5,7 @@ import { translateText } from '../lib/translate';
 
 type Props = {
   open: boolean;
+  source: Language;
   language: Language;
   rawTranslation: string;
   betterAskTranslation: string;
@@ -24,7 +25,7 @@ const REPLY_MIC_ERRORS: Record<string, string> = {
   'language-not-supported': 'Speech recognition for this language is not available here. Type the reply instead.',
 };
 
-export function FaceToFace({ open, language, rawTranslation, betterAskTranslation, onClose }: Props) {
+export function FaceToFace({ open, source, language, rawTranslation, betterAskTranslation, onClose }: Props) {
   const [mode, setMode] = useState<'better' | 'raw'>('better');
   const [reply, setReply] = useState('');
   const [replyResult, setReplyResult] = useState<{ text: string; value: string } | null>(null);
@@ -95,7 +96,7 @@ export function FaceToFace({ open, language, rawTranslation, betterAskTranslatio
       return;
     }
     window.speechSynthesis.cancel();
-    const lang = languageCode === 'en' ? 'en-US' : language.speech;
+    const lang = languageCode === source.code ? source.speech : language.speech;
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = lang;
     const voices = window.speechSynthesis.getVoices();
@@ -180,7 +181,7 @@ export function FaceToFace({ open, language, rawTranslation, betterAskTranslatio
     setTranslating(true);
     setReplyError(null);
     try {
-      const value = await translateText(text, 'en', controller.signal, language.code);
+      const value = await translateText(text, source.code, controller.signal, language.code);
       if (controller.signal.aborted) return;
       setReplyResult({ text, value });
     } catch (error) {
@@ -308,13 +309,13 @@ export function FaceToFace({ open, language, rawTranslation, betterAskTranslatio
 
           {showResult && replyResult && (
             <div className="face-result">
-              <span className="micro-label">In English</span>
+              <span className="micro-label">In {source.name}</span>
               <p className="face-result-text">{replyResult.value}</p>
               <div className="face-result-actions">
                 <button
                   type="button"
                   className="face-play-small"
-                  onClick={() => speak(replyResult.value, 'en', 'reply')}
+                  onClick={() => speak(replyResult.value, source.code, 'reply')}
                   disabled={!synthAvailable}
                 >
                   {playingKey === 'reply' ? (
@@ -322,7 +323,7 @@ export function FaceToFace({ open, language, rawTranslation, betterAskTranslatio
                   ) : (
                     <Volume2 size={13} aria-hidden="true" />
                   )}
-                  {playingKey === 'reply' ? 'Stop' : 'Play in English'}
+                  {playingKey === 'reply' ? 'Stop' : 'Play in ' + source.name}
                 </button>
               </div>
             </div>

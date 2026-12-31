@@ -13,12 +13,12 @@ const STEPS = [
   {
     number: '01',
     title: 'Speak, type, or paste it your way',
-    body: 'Say what you need in English, even if it comes out messy. Live captions follow you. You can also type, paste text, or drop in a screenshot when AI reading is on.',
+    body: 'Select your spoken language first. Automatic text detection is an estimate you can override. Live captions follow you. You can also type, paste text, or drop in a screenshot when AI reading is on.',
   },
   {
     number: '02',
     title: 'Read it, hear it, or show it',
-    body: 'Pick a target language. Your words appear in that language as you pause. Use Face to face to show the ask in large text and translate the other person’s reply back into English.',
+    body: 'Turn on Translate too and pick a target language. Your words appear in that language as you pause. Use Face to face to show the ask in large text and translate the other person’s reply back into your input language.',
   },
   {
     number: '03',
@@ -87,7 +87,7 @@ export function HowItWorks({ open, aiEnabled, transcriptionEnabled, imageReading
               Prompt coaching is{' '}
               {aiEnabled
                 ? 'AI-enhanced with Baseten, with a built-in fallback'
-                : 'powered by the built-in coach. Add a Baseten key to turn on AI-written versions.'}
+                : 'powered by local rules'}
               .
             </li>
             <li>
@@ -99,11 +99,11 @@ export function HowItWorks({ open, aiEnabled, transcriptionEnabled, imageReading
             <li>
               {imageReadingEnabled
                 ? 'Screenshots you paste or upload are sent to Baseten to read the text. They are not saved by SayBetter.'
-                : 'Screenshot reading turns on when the server has a Baseten key.'}
+                : 'Screenshot reading is currently unavailable.'}
             </li>
-            <li>Text is sent to translation services (MyMemory, with a Google fallback). Repeated text is cached, and daily limits may apply.</li>
-            <li>Feedback saves only your vote, optional note, target language, and coach type. It does not save your message.</li>
-            <li>Recent asks, tone, and language choices stay in this browser. The coach keeps your facts, so check anything important before you send it.</li>
+            <li>When translation is enabled, the original and prompt may go to external translation services. Repeated text is cached, and daily limits may apply.</li>
+            <li>Feedback saves only your vote, optional note, target language, category and coach type. It does not save your message.</li>
+            <li>Recent asks, tone, and language choices stay in this browser. Review the draft for accuracy and check anything important before you send it.</li>
           </ul>
         </div>
       </div>

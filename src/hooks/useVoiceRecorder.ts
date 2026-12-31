@@ -24,7 +24,7 @@ export type VoiceRecorderController = {
 };
 
 // Records a short clip and sends it to the server's speech-to-text backup.
-export function useVoiceRecorder(onText: (text: string) => void): VoiceRecorderController {
+export function useVoiceRecorder(onText: (text: string) => void, locale = 'en'): VoiceRecorderController {
   const [supported] = useState(
     () => typeof window !== 'undefined' && typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia),
   );
@@ -62,7 +62,7 @@ export function useVoiceRecorder(onText: (text: string) => void): VoiceRecorderC
     setTranscribing(true);
     transcribingRef.current = true;
     try {
-      const response = await fetch('/api/transcribe?language=en', {
+      const response = await fetch('/api/transcribe?language=' + encodeURIComponent(locale), {
         method: 'POST',
         headers: { 'Content-Type': blob.type || 'audio/webm' },
         body: blob,
@@ -82,7 +82,7 @@ export function useVoiceRecorder(onText: (text: string) => void): VoiceRecorderC
       transcribingRef.current = false;
       if (aliveRef.current) setTranscribing(false);
     }
-  }, []);
+  }, [locale]);
 
   const stop = useCallback(() => {
     clearTimer();

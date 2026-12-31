@@ -7,6 +7,7 @@ export type Language = {
 };
 
 export const LANGUAGES: Language[] = [
+  { code: 'en', name: 'English', native: 'English', speech: 'en-US' },
   { code: 'es', name: 'Spanish', native: 'Español', speech: 'es-ES' },
   { code: 'fr', name: 'French', native: 'Français', speech: 'fr-FR' },
   { code: 'de', name: 'German', native: 'Deutsch', speech: 'de-DE' },
